@@ -15,10 +15,35 @@ from sklearn.metrics import (
 )
 
 from model import IrrigationNet, BATCH_SIZE, EPOCHS, LEARNING_RATE, WEIGHT_DECAY
+# Optional imports from model.py for advanced features
+# Agents can define any of these in model.py to control the training loop.
+def _opt_import(name, default):
+    try:
+        return getattr(__import__("model", fromlist=[name]), name)
+    except AttributeError:
+        return default
+
+FOCAL_GAMMA       = _opt_import("FOCAL_GAMMA", 0.0)          # 0 = standard CE, >0 = focal loss
+OPTIMIZER         = _opt_import("OPTIMIZER", "adamw")         # "adamw", "adam", "sgd", "radam", "nadam"
+MOMENTUM          = _opt_import("MOMENTUM", 0.9)              # for SGD
+SCHEDULER         = _opt_import("SCHEDULER", "cosine")        # "cosine", "plateau", "onecycle", "step", "none"
+WARMUP_EPOCHS     = _opt_import("WARMUP_EPOCHS", 0)           # linear warmup epochs before main scheduler
+GRAD_CLIP_NORM    = _opt_import("GRAD_CLIP_NORM", 1.0)        # max gradient norm (0 = no clipping)
+LABEL_SMOOTHING   = _opt_import("LABEL_SMOOTHING", 0.0)       # label smoothing for CE loss
+USE_SWA           = _opt_import("USE_SWA", False)             # stochastic weight averaging
+SWA_START_EPOCH   = _opt_import("SWA_START_EPOCH", 20)        # epoch to start SWA
+SWA_LR            = _opt_import("SWA_LR", 1e-4)               # SWA learning rate
+USE_COMPILE       = _opt_import("USE_COMPILE", True)          # torch.compile on CUDA
+STEP_LR_STEP      = _opt_import("STEP_LR_STEP", 10)          # step size for StepLR
+STEP_LR_GAMMA     = _opt_import("STEP_LR_GAMMA", 0.5)        # gamma for StepLR
+PLATEAU_PATIENCE   = _opt_import("PLATEAU_PATIENCE", 5)       # patience for ReduceLROnPlateau
+PLATEAU_FACTOR     = _opt_import("PLATEAU_FACTOR", 0.5)       # factor for ReduceLROnPlateau
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 MODEL_DIR = os.path.join(os.path.dirname(__file__), "checkpoints")
-DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
+DEVICE = ("cuda" if torch.cuda.is_available()
+          else "mps" if torch.backends.mps.is_available()
+          else "cpu")
 SEED = 42
 
 LABEL_ORDER = ["Low", "Medium", "High"]
@@ -70,16 +95,19 @@ def load_data():
 
 
 # ── Diagnostics ─────────────────────────────────────────────────────────
-def compute_diagnostics(model, cat, num, y_true, criterion):
+def compute_diagnostics(model, cat, num, y_true, criterion, use_amp=False, amp_dtype=torch.float16):
     """Full eval pass returning dict of metrics."""
     model.eval()
     all_logits = []
-    with torch.no_grad():
+    with torch.no_grad(), torch.amp.autocast(device_type=str(cat.device).split(":")[0], enabled=use_amp, dtype=amp_dtype):
         for i in range(0, len(y_true), BATCH_SIZE):
             all_logits.append(model(cat[i:i+BATCH_SIZE], num[i:i+BATCH_SIZE]))
-    logits = torch.cat(all_logits, dim=0)
-    probs = torch.softmax(logits, dim=1)
-    loss = criterion(logits, y_true).item()
+    logits = torch.cat(all_logits, dim=0).float()  # ensure float32 for stable softmax
+    # Replace any NaN logits with 0 (can happen with compile + BF16)
+    logits = torch.nan_to_num(logits, nan=0.0)
+    probs = torch.softmax(logits, dim=1).clamp(min=1e-7, max=1.0)
+    # Use standard CE for diagnostics loss (focal loss may differ)
+    loss = nn.functional.cross_entropy(logits, y_true).item()
     preds = logits.argmax(1).cpu().numpy()
     y_np = y_true.cpu().numpy()
     probs_np = probs.cpu().numpy()
@@ -148,6 +176,12 @@ def print_full_report(tag, d):
 def main():
     torch.manual_seed(SEED)
     np.random.seed(SEED)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(SEED)
+        torch.backends.cudnn.benchmark = True
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.set_float32_matmul_precision("high")
     os.makedirs(MODEL_DIR, exist_ok=True)
 
     print(f"device: {DEVICE}")
@@ -162,11 +196,84 @@ def main():
     weights = torch.tensor(len(y_tr) / (len(LABEL_ORDER) * counts), dtype=torch.float32).to(DEVICE)
 
     model = IrrigationNet(cat_dims, len(NUMERICAL_COLS), len(LABEL_ORDER)).to(DEVICE)
+    if DEVICE == "cuda" and USE_COMPILE:
+        model = torch.compile(model)
     n_params = sum(p.numel() for p in model.parameters())
 
-    opt = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=EPOCHS)
-    criterion = nn.CrossEntropyLoss(weight=weights)
+    # ── Optimizer (configurable from model.py via OPTIMIZER) ──
+    opt_name = OPTIMIZER.lower()
+    if opt_name == "adamw":
+        opt = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    elif opt_name == "adam":
+        opt = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    elif opt_name == "sgd":
+        opt = torch.optim.SGD(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY,
+                              momentum=MOMENTUM, nesterov=True)
+    elif opt_name == "radam":
+        opt = torch.optim.RAdam(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    elif opt_name == "nadam":
+        opt = torch.optim.NAdam(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    else:
+        raise ValueError(f"Unknown OPTIMIZER: {OPTIMIZER!r}")
+
+    # ── Scheduler (configurable from model.py via SCHEDULER) ──
+    sched_epochs = EPOCHS - WARMUP_EPOCHS
+    sched_name = SCHEDULER.lower()
+    if sched_name == "cosine":
+        main_sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=sched_epochs)
+    elif sched_name == "plateau":
+        main_sched = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            opt, mode="max", factor=PLATEAU_FACTOR, patience=PLATEAU_PATIENCE)
+    elif sched_name == "onecycle":
+        steps_per_epoch = (len(y_tr) + BATCH_SIZE - 1) // BATCH_SIZE
+        main_sched = torch.optim.lr_scheduler.OneCycleLR(
+            opt, max_lr=LEARNING_RATE, epochs=sched_epochs, steps_per_epoch=steps_per_epoch)
+    elif sched_name == "step":
+        main_sched = torch.optim.lr_scheduler.StepLR(opt, step_size=STEP_LR_STEP, gamma=STEP_LR_GAMMA)
+    elif sched_name == "none":
+        main_sched = None
+    else:
+        raise ValueError(f"Unknown SCHEDULER: {SCHEDULER!r}")
+
+    # Warmup: linear ramp from lr/20 to lr
+    if WARMUP_EPOCHS > 0:
+        warmup_sched = torch.optim.lr_scheduler.LinearLR(opt, start_factor=1/20, total_iters=WARMUP_EPOCHS)
+        if main_sched is not None:
+            sched = torch.optim.lr_scheduler.SequentialLR(
+                opt, schedulers=[warmup_sched, main_sched], milestones=[WARMUP_EPOCHS])
+        else:
+            sched = warmup_sched
+    else:
+        sched = main_sched
+
+    # ── Loss function ──
+    if FOCAL_GAMMA > 0:
+        class FocalCELoss(nn.Module):
+            def __init__(self, weight, gamma, label_smoothing):
+                super().__init__()
+                self.weight = weight
+                self.gamma = gamma
+                self.label_smoothing = label_smoothing
+            def forward(self, logits, targets):
+                ce = nn.functional.cross_entropy(logits, targets, weight=self.weight,
+                                                  label_smoothing=self.label_smoothing, reduction='none')
+                pt = torch.exp(-ce)
+                return ((1 - pt) ** self.gamma * ce).mean()
+        criterion = FocalCELoss(weights, FOCAL_GAMMA, LABEL_SMOOTHING)
+    else:
+        criterion = nn.CrossEntropyLoss(weight=weights, label_smoothing=LABEL_SMOOTHING)
+
+    # ── SWA (Stochastic Weight Averaging) ──
+    swa_model = None
+    if USE_SWA:
+        swa_model = torch.optim.swa_utils.AveragedModel(model)
+        swa_sched = torch.optim.swa_utils.SWALR(opt, swa_lr=SWA_LR)
+
+    # ── AMP: BF16 on CUDA (H200 native), FP16 fallback ──
+    use_bf16 = DEVICE == "cuda" and torch.cuda.is_bf16_supported()
+    use_amp = DEVICE == "cuda"
+    amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
+    scaler = torch.amp.GradScaler(enabled=use_amp and not use_bf16)
 
     # ── Header ──
     print(f"\n{'='*60}")
@@ -180,6 +287,12 @@ def main():
     print(f"  epochs:       {EPOCHS}")
     print(f"  lr:           {LEARNING_RATE}")
     print(f"  weight_decay: {WEIGHT_DECAY}")
+    print(f"  optimizer:    {OPTIMIZER}")
+    print(f"  scheduler:    {SCHEDULER}" + (f" (warmup={WARMUP_EPOCHS})" if WARMUP_EPOCHS else ""))
+    print(f"  grad_clip:    {GRAD_CLIP_NORM}" + (" (off)" if GRAD_CLIP_NORM == 0 else ""))
+    if FOCAL_GAMMA > 0: print(f"  focal_gamma:  {FOCAL_GAMMA}")
+    if LABEL_SMOOTHING > 0: print(f"  label_smooth: {LABEL_SMOOTHING}")
+    if USE_SWA: print(f"  SWA:          start={SWA_START_EPOCH} lr={SWA_LR}")
     print(f"  class_weights:{[f'{w:.3f}' for w in weights.cpu().tolist()]}")
     print(f"{'='*60}\n")
 
@@ -194,28 +307,47 @@ def main():
 
         for i in range(0, len(y_tr), BATCH_SIZE):
             idx = perm[i:i + BATCH_SIZE]
-            loss = criterion(model(cat_tr[idx], num_tr[idx]), y_tr[idx])
             opt.zero_grad()
-            loss.backward()
+            with torch.amp.autocast(device_type=DEVICE, enabled=use_amp, dtype=amp_dtype):
+                loss = criterion(model(cat_tr[idx], num_tr[idx]), y_tr[idx])
+            scaler.scale(loss).backward()
 
-            # Track gradient norm
-            gn = 0.0
-            for p in model.parameters():
-                if p.grad is not None:
-                    gn += p.grad.data.norm(2).item() ** 2
-            total_grad_norm += gn ** 0.5
+            # Track gradient norm (unscale first for accurate norms)
+            scaler.unscale_(opt)
+            if GRAD_CLIP_NORM > 0:
+                gn = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=GRAD_CLIP_NORM)
+            else:
+                gn = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=float('inf'))
+            total_grad_norm += gn.item()
 
-            opt.step()
+            scaler.step(opt)
+            scaler.update()
             total_loss += loss.item()
             nb += 1
 
-        avg_grad_norm = total_grad_norm / nb
-        sched.step()
-        lr_now = sched.get_last_lr()[0]
+            # OneCycleLR steps per batch, not per epoch
+            if sched_name == "onecycle" and epoch > WARMUP_EPOCHS:
+                main_sched.step()
 
-        # Diagnostics on both splits
-        train_d = compute_diagnostics(model, cat_tr, num_tr, y_tr, criterion)
-        val_d = compute_diagnostics(model, cat_va, num_va, y_va, criterion)
+        avg_grad_norm = total_grad_norm / nb
+
+        # Step scheduler (skip for onecycle which steps per batch)
+        if USE_SWA and epoch >= SWA_START_EPOCH:
+            swa_model.update_parameters(model)
+            swa_sched.step()
+        elif sched is not None and sched_name != "onecycle":
+            if sched_name == "plateau":
+                pass  # stepped after val_d computed below
+            else:
+                sched.step()
+        lr_now = opt.param_groups[0]["lr"]
+
+        # Diagnostics — train only every 5 epochs (expensive on 504k rows)
+        val_d = compute_diagnostics(model, cat_va, num_va, y_va, criterion, use_amp, amp_dtype)
+        if epoch % 5 == 0 or epoch == EPOCHS:
+            train_d = compute_diagnostics(model, cat_tr, num_tr, y_tr, criterion, use_amp, amp_dtype)
+        else:
+            train_d = {"loss": total_loss / nb, "macro_f1": 0.0}
 
         elapsed = time.time() - t0
         print_epoch_trace(epoch, EPOCHS, train_d, val_d, avg_grad_norm, lr_now, elapsed)
@@ -223,9 +355,13 @@ def main():
         history.append({
             "epoch": epoch,
             "train_loss": train_d["loss"], "val_loss": val_d["loss"],
-            "train_f1": train_d["macro_f1"], "val_f1": val_d["macro_f1"],
+            "train_f1": train_d.get("macro_f1", 0.0), "val_f1": val_d["macro_f1"],
             "grad_norm": avg_grad_norm, "lr": lr_now,
         })
+
+        # Step plateau scheduler using val metric
+        if sched_name == "plateau" and sched is not None and not (USE_SWA and epoch >= SWA_START_EPOCH):
+            main_sched.step(val_d["macro_f1"])
 
         if val_d["macro_f1"] > best_f1:
             best_f1 = val_d["macro_f1"]
@@ -234,11 +370,22 @@ def main():
 
     total_time = time.time() - t0
 
-    # ── Restore best & full report ──
-    model.load_state_dict(best_state)
+    # ── Restore best (or SWA) & full report ──
+    if USE_SWA and swa_model is not None:
+        # Update BN stats for SWA model
+        torch.optim.swa_utils.update_bn(
+            torch.utils.data.DataLoader(
+                torch.utils.data.TensorDataset(cat_tr, num_tr, y_tr),
+                batch_size=BATCH_SIZE),
+            swa_model, device=DEVICE)
+        model = swa_model.module
+        best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+        print(f"\n  SWA: using averaged weights from epoch {SWA_START_EPOCH}+")
+    else:
+        model.load_state_dict(best_state)
     model.to(DEVICE)
-    train_final = compute_diagnostics(model, cat_tr, num_tr, y_tr, criterion)
-    val_final = compute_diagnostics(model, cat_va, num_va, y_va, criterion)
+    train_final = compute_diagnostics(model, cat_tr, num_tr, y_tr, criterion, use_amp, amp_dtype)
+    val_final = compute_diagnostics(model, cat_va, num_va, y_va, criterion, use_amp, amp_dtype)
 
     print_full_report("TRAIN (best checkpoint)", train_final)
     print_full_report("VALIDATION (best checkpoint)", val_final)
