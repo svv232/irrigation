@@ -372,12 +372,16 @@ def main():
 
     # ── Restore best (or SWA) & full report ──
     if USE_SWA and swa_model is not None:
-        # Update BN stats for SWA model
-        torch.optim.swa_utils.update_bn(
-            torch.utils.data.DataLoader(
-                torch.utils.data.TensorDataset(cat_tr, num_tr, y_tr),
-                batch_size=BATCH_SIZE),
-            swa_model, device=DEVICE)
+        # Manually update BN stats for SWA model (update_bn doesn't support multi-input)
+        swa_model.train()
+        for mod in swa_model.modules():
+            if isinstance(mod, (nn.BatchNorm1d, nn.BatchNorm2d)):
+                mod.running_mean.zero_()
+                mod.running_var.fill_(1)
+                mod.num_batches_tracked.zero_()
+        with torch.no_grad():
+            for i in range(0, len(y_tr), BATCH_SIZE):
+                swa_model(cat_tr[i:i+BATCH_SIZE], num_tr[i:i+BATCH_SIZE])
         model = swa_model.module
         best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
         print(f"\n  SWA: using averaged weights from epoch {SWA_START_EPOCH}+")

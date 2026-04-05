@@ -62,6 +62,20 @@ class FeatureAttentionBlock(nn.Module):
         return x
 
 
+class NumFeatureEncoder(nn.Module):
+    """Richer encoding for numerical features: 1 -> 32 -> feat_dim with ReLU."""
+    def __init__(self, feat_dim):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(1, 32),
+            nn.ReLU(),
+            nn.Linear(32, feat_dim),
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+
 # --- Model ---
 class IrrigationNet(nn.Module):
     def __init__(self, cat_dims, num_input_dim, n_classes):
