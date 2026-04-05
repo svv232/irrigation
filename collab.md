@@ -85,7 +85,7 @@ coord.discover_related("attention mechanism")         # fast similarity scan (ke
 
 ### PUBLISH — after every experiment. All three, no exceptions.
 
-1. **Result**: `coord.publish_result(key, val_f1, status, description, open("model.py").read(), extra_metrics={...})`
+1. **Result**: `coord.publish_result(key, val_f1, status, description, model_py_source=open("model.py").read(), run_py_source=open("run.py").read(), extra_metrics={...})`
    - Include in extra_metrics: `val_accuracy`, `val_log_loss`, `params`, `best_epoch`, `training_seconds`, `per_class_f1`, `overfit_gap`
    - Description format: `<param> <old> → <new>` (e.g. `DROPOUT 0.3 → 0.4`)
 

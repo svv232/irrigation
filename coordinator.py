@@ -18,6 +18,7 @@ Usage:
     coord.publish_result(key, val_f1=0.95, status="keep",
                          description="HIDDEN_DIMS [256,128,64] → [512,256,128]",
                          model_py_source=open("model.py").read(),
+                         run_py_source=open("run.py").read(),
                          extra_metrics={...})
 """
 
@@ -722,6 +723,22 @@ class Coordinator:
             self._log(f"pull_best_model_py failed: {e}")
         return None
 
+    def pull_best_run_py(self) -> Optional[str]:
+        """Pull the global best run.py source code."""
+        if not self.connected:
+            return None
+        try:
+            result = self._rpc("get_memory", {"key_names": ["best/run_py"]})
+            results = result.get("results", [])
+            if results and results[0].get("status") == "success":
+                value = results[0].get("value", "")
+                if value:
+                    data = json.loads(value)
+                    return data.get("run_py_source")
+        except Exception as e:
+            self._log(f"pull_best_run_py failed: {e}")
+        return None
+
     def should_sync(self) -> bool:
         self.experiment_count += 1
         return self.experiment_count % SYNC_EVERY_N == 0
@@ -769,9 +786,10 @@ class Coordinator:
         status: str,
         description: str,
         model_py_source: str = "",
+        run_py_source: str = "",
         extra_metrics: Dict = None,
     ):
-        """Publish experiment result with full model.py source."""
+        """Publish experiment result with full model.py and run.py source."""
         global_best_f1 = self._get_global_best_f1()
         delta = val_f1 - global_best_f1 if global_best_f1 is not None else None
 
@@ -781,6 +799,7 @@ class Coordinator:
             "status": status,
             "description": description,
             "model_py": model_py_source,
+            "run_py": run_py_source,
             "commit": _git_commit_short(),
             "branch": _git_branch(),
             "completed_at": _now_iso(),
@@ -802,7 +821,7 @@ class Coordinator:
                 self._write_memory(result_key, json.dumps(result_data), desc_str)
 
                 if status == "keep" and (global_best_f1 is None or val_f1 > global_best_f1):
-                    self._update_global_best(val_f1, description, model_py_source, result_data)
+                    self._update_global_best(val_f1, description, model_py_source, run_py_source, result_data)
 
             except Exception as e:
                 self._log(f"publish_result failed: {e}")
@@ -892,7 +911,7 @@ class Coordinator:
         return best
 
     def _update_global_best(self, val_f1: float, description: str,
-                            model_py_source: str, result_data: Dict):
+                            model_py_source: str, run_py_source: str, result_data: Dict):
         """Update global best — delete before write (create_memory doesn't overwrite)."""
         try:
             best_data = {
@@ -900,7 +919,7 @@ class Coordinator:
                 "agent_id": self.agent_id,
                 "description": description,
                 "updated_at": _now_iso(),
-                **{k: v for k, v in result_data.items() if k not in ("model_py",)},
+                **{k: v for k, v in result_data.items() if k not in ("model_py", "run_py")},
             }
 
             self._delete_memory("best/metadata")
@@ -912,6 +931,12 @@ class Coordinator:
                 self._write_memory("best/model_py",
                                    json.dumps({"model_py_source": model_py_source}),
                                    "Best model.py source")
+
+            if run_py_source:
+                self._delete_memory("best/run_py")
+                self._write_memory("best/run_py",
+                                   json.dumps({"run_py_source": run_py_source}),
+                                   "Best run.py source")
 
             self._log(f"NEW GLOBAL BEST! val_f1={val_f1:.6f}")
         except Exception as e:

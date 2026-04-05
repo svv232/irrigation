@@ -15,8 +15,11 @@ HIDDEN_DIMS = [256, 256, 128]
 DROPOUT = 0.3
 FEAT_DIM = 64
 N_ATTN_LAYERS = 2
-N_HEADS = 4
-FOCAL_GAMMA = 0.0  # Focal loss gamma (0 = standard CE)
+N_HEADS = 8
+WARMUP_EPOCHS = 3
+USE_SWA = True
+SWA_START_EPOCH = 20
+SWA_LR = 5e-5
 
 
 class ResBlock(nn.Module):

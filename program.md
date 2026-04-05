@@ -7,8 +7,8 @@ This is a 3-class classification: Low (59%), Medium (38%), High (3%).
 ## File Layout
 | File | Editable? | Purpose |
 |------|-----------|---------|
-| `model.py` | **YES — ONLY THIS** | Model architecture + hyperparameters |
-| `run.py` | NO | Training harness, diagnostics, checkpoint saving |
+| `model.py` | **YES** | Model architecture + hyperparameters |
+| `run.py` | **YES** | Training harness, diagnostics, checkpoint saving |
 | `prepare_data.py` | NO | One-time 80/20 split (already run) |
 | `coordinator.py` | NO | Ensue coordination for collaborative research |
 | `collab.md` | NO | Full collaborative protocol (read if Ensue connected) |
@@ -152,7 +152,8 @@ run.py auto-detects and prints device info at startup. **Size your batch to your
 
 ## Constraints
 - No new pip packages. Only: torch, numpy, pandas, sklearn, mlx.
-- Do not edit run.py or prepare_data.py.
+- Do not edit prepare_data.py.
 - model.py must export: `IrrigationNet`, `BATCH_SIZE`, `EPOCHS`, `LEARNING_RATE`, `WEIGHT_DECAY`.
 - Model constructor signature: `__init__(self, cat_dims, num_input_dim, n_classes)`.
 - Forward signature: `forward(self, x_cat, x_num)` → logits of shape (batch, n_classes).
+- run.py can be edited (optimizer, scheduler, data pipeline, augmentation, etc.).
