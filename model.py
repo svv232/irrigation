@@ -20,6 +20,7 @@ WARMUP_EPOCHS = 3
 USE_SWA = True
 SWA_START_EPOCH = 20
 SWA_LR = 5e-5
+GRAD_CLIP_NORM = 0.5
 
 
 class ResBlock(nn.Module):
@@ -60,20 +61,6 @@ class FeatureAttentionBlock(nn.Module):
         x = x + self.attn(h, h, h)[0]
         x = x + self.ffn(self.norm2(x))
         return x
-
-
-class NumFeatureEncoder(nn.Module):
-    """Richer encoding for numerical features: 1 -> 32 -> feat_dim with ReLU."""
-    def __init__(self, feat_dim):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(1, 32),
-            nn.ReLU(),
-            nn.Linear(32, feat_dim),
-        )
-
-    def forward(self, x):
-        return self.net(x)
 
 
 # --- Model ---

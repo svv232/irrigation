@@ -65,7 +65,10 @@ def main():
     print(f"Loaded checkpoint: val_f1={f'{val_f1:.4f}' if val_f1 else 'N/A (full train)'} epoch={ckpt['epoch']}")
 
     model = IrrigationNet(ckpt["cat_dims"], ckpt["n_num"], ckpt["n_classes"]).to(DEVICE)
-    model.load_state_dict(ckpt["state_dict"])
+    # Strip _orig_mod. prefix from torch.compile state dicts
+    state = ckpt["state_dict"]
+    state = {k.replace("_orig_mod.", ""): v for k, v in state.items()}
+    model.load_state_dict(state)
     model.eval()
 
     # Inference in batches

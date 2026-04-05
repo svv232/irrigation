@@ -1,0 +1,68 @@
+run	val_f1	val_acc	val_log_loss	epochs	params	status	description
+1	0.9444	0.9769	0.0875	30	51323	keep	baseline [256,128,64] dropout=0.3 lr=1e-3
+1	0.9447	0.9770	0.0873	30	51323	keep	baseline: [256,128,64] dropout=0.3 lr=1e-3
+2	0.9494	0.9762	0.0871	50	1867899	keep	scale up: ResBlocks [512,512,256,256,128] batch=4096 epochs=50
+3	0.9454	0.9753	0.0907	60	4317051	discard	wider [1024,512,512,256,128] dropout=0.25 lr=5e-4 — overfitting
+4	0.9456	0.9764	0.0867	50	1537915	discard	scaled global best pattern [512x3,256x2,128] GELU batch=4096
+5	0.9454	0.9768	0.0882	40	440955	discard	deep ResBlocks x3 [256,256,128] GELU weight_decay=5e-4
+6	0.9634	0.9832	0.0758	35	328667	keep	feature attention + ResBlock [256,256,128] — huge improvement
+7	0.9660	0.9840	0.0702	35	548795	keep	2-layer attention feat_dim=64 + ResBlock [256,256,128] — new best
+8	0.9623	0.9829	0.0718	40	1026171	discard	3-layer attn bigger MLP [512,256,256,128] batch=8192 — worse than 2-layer
+9	0.9640	0.9836	0.0681	40	1061627	discard	feat_dim=128 n_heads=8 batch=8192 — overfits
+10	0.9619	0.9830	0.0729	50	548795	discard	dropout=0.2 epochs=50 batch=8192 — lower dropout overfits faster
+11	0.9615	0.9828	0.0798	40	690107	discard	raw feature skip + extra ResBlock [256,256,256,128] batch=1024
+12	0.9643	0.9835	0.0699	50	548795	discard	GELU ResBlock + 50 epochs batch=1024 — close but not better
+13	0.9664	0.9840	0.0684	35	548795	keep	TF32 enabled — baseline 2-layer attn d=64 h=4 batch=1024
+14	0.9634	0.9836	0.0733	35	548795	discard	weight_decay=5e-4 with TF32
+15	0.9647	0.9833	0.0696	50	548795	discard	LR=5e-4 epochs=50 with TF32
+16	0.9653	0.9839	0.0716	35	441067	discard	feat_dim=48 n_heads=8 with TF32
+17	0.9575	0.9821	0.1829	35	548795	discard	focal loss gamma=2.0 + attn dropout 0.15 — too aggressive
+18	0.9650	0.9839	0.0708	35	548795	keep	adopt global best N_HEADS=8
+19	0.9634	0.9835	0.0727	35	548795	discard	WARMUP_EPOCHS=3 — hurt convergence
+20	0.9519	0.9778	0.1072	35	548795	discard	FOCAL_GAMMA=0.5 — still too aggressive, best epoch 3/35
+21	0.9656	0.9839	0.0708	50	548795	discard	EPOCHS 35→50 — same peak at epoch 18, no improvement
+22	0.9645	0.9839	0.0700	35	548795	discard	attn dropout 0.1→0.05 — slightly worse, more overfitting
+23	0.9640	0.9836	0.1159	35	548795	discard	LABEL_SMOOTHING=0.01 — confidence drops, no F1 gain
+24	0.9634	0.9837	0.0758	35	548795	discard	OPTIMIZER radam — slower convergence than adamw
+25	0.9660	0.9839	0.0674	35	548795	keep	BATCH_SIZE 1024→512 — close to global best, better log_loss
+26	0.9657	0.9841	0.0672	35	548795	discard	batch=512 + weight_decay=3e-4 — no improvement
+27	0.9635	0.9836	0.0729	35	548795	discard	LR=2e-3 batch=512 — too aggressive, noisy grads
+28	0.9671	0.9836	0.0772	35	253947	keep	CLS token pooling — NEW BEST! Low F1=0.933
+29	0.9655	0.9835	0.0784	20	253947	discard	CLS token + EPOCHS=20 — worse, cosine too compressed
+30	0.9638	0.9824	0.0756	35	253947	discard	CLS + plateau scheduler — too aggressive LR drops
+31	0.9631	0.9824	0.0772	35	253947	discard	CLS token + batch=1024 — CLS needs batch=512
+32	0.9635	0.9828	0.0772	35	253947	discard	CLS + SWA epoch 7 — crashed, only 0.9635 before crash
+33	0.9658	0.9840	0.0792	35	253947	discard	CLS + dropout=0.4 — slightly worse
+34	0.9630	0.9829	0.0853	35	287419	discard	CLS + 3 attn layers — too deep for 19 features
+35	0.9603	0.9828	0.0836	35	346555	discard	CLS + feat_dim=96 — too wide, Low F1=0.913
+36	0.9654	0.9835	0.0777	35	270331	discard	CLS + mean pooling hybrid — mean dilutes CLS signal
+37	0.9639	0.9824	0.0827	35	121339	discard	CLS + smaller MLP [128,128,64] — underfits
+38	0.9634	0.9833	0.0824	35	253947	discard	CLS + OneCycle scheduler — slow warmup wastes epochs
+39	0.9683	0.9845	0.0739	35	253948	keep	Weighted attention pooling — NEW BEST! Low F1=0.935
+40	0.9633	0.9833	0.0700	35	253948	discard	weighted pooling + dropout=0.35 — too much regularization
+41	0.9663	0.9840	0.0686	35	258108	discard	weighted pooling 2-layer query — overcomplicated
+42	0.9670	0.9842	0.0640	35	253948	discard	rerun best weighted pooling config — variance 0.001
+43	0.9679	0.9839	0.0769	35	253948	discard	weighted pooling + weight_decay=5e-5 — within variance
+44	0.9665	0.9841	0.0723	35	253948	discard	weighted pooling + batch=256 — slower, no improvement
+45	0.9658	0.9831	0.0784	35	303295	discard	multi-head attention pooling 4 heads — overcomplicated
+46	0.9667	0.9836	0.0765	35	253948	discard	weighted pooling + grad_clip=0.5 — too restrictive
+47	0.9658	0.9828	0.0747	35	253948	discard	weighted pooling + LR=7e-4 — too slow convergence
+48	0.9658	0.9822	0.0776	35	253948	discard	weighted pooling + dropout=0.15 on weights — hurts
+49	0.9670	0.9838	0.0648	35	253948	discard	rerun 3 weighted pooling — consistent 0.967
+50	0.9644	0.9837	0.0698	35	262972	discard	gated raw num skip — added complexity, no benefit
+51	0.9673	0.9843	0.0751	35	276476	keep	deeper num proj (1→32→64) — high accuracy, close to best
+52	0.9683	0.9847	0.0772	35	278764	keep	deeper num + cat proj — matches global best!
+53	0.9672	0.9848	0.0664	35	281172	discard	deeper proj + LayerNorm — better calibration but lower F1
+54	0.9684	0.9848	0.0791	35	292380	keep	deeper proj re-run — NEW BEST 0.9684!
+55	0.9640	0.9841	0.0678	35	280316	discard	3-layer proj — too deep, overfitting in projections
+56	0.9661	0.9838	0.0784	35	317260	discard	wider proj dim→64→64 — bottleneck is better
+57	0.9676	0.9838	0.0771	35	292380	discard	GELU in projections — ReLU marginally better
+58	0.9668	0.9831	0.0796	35	292380	discard	dropout 0.1 in projections — hurts embedding quality
+59	0.9691	0.9846	0.0787	35	424988	keep	extra ResBlock [256,256,256,128] — NEW BEST 0.9691!
+60	0.9655	0.9838	0.0770	35	570652	discard	feature engineering: 6 interaction terms — worse, best epoch 5/35
+61	0.9669	0.9831	0.0727	35	557596	discard	seed 42→43 variance measurement: 0.0022 variance
+62	0.9553	0.9772	0.1425	35	557596	discard	mixup alpha=0.2 — disrupts attention model, best epoch 7/35
+63	0.9676	0.9848	0.0688	35	561948	discard	2 selective interactions (moisture*temp, rain/area) — 0.9676 vs 0.9691
+64	0.9659	0.9827	0.0722	35	557596	discard	N_HEADS 8→4 — same performance within variance
+65	0.9662	0.9832	0.0681	35	690204	discard	deeper MLP [256x5,128] — extra ResBlock no benefit
+66	0.9677	0.9845	0.0683	35	2787980	keep	5-seed ensemble (42-46) averaged logits — val_f1=0.9677

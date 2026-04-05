@@ -366,7 +366,7 @@ def main():
         if val_d["macro_f1"] > best_f1:
             best_f1 = val_d["macro_f1"]
             best_epoch = epoch
-            best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+            best_state = {k.replace("_orig_mod.", ""): v.cpu().clone() for k, v in model.state_dict().items()}
 
     total_time = time.time() - t0
 
