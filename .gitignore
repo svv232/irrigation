@@ -4,3 +4,4 @@ __pycache__
 results.tsv
 ensue_logs
 checkpoints
+run.log
