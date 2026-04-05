@@ -1,2 +1,6 @@
 .venv
 .env
+__pycache__
+results.tsv
+ensue_logs
+checkpoints
